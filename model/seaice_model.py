@@ -152,7 +152,7 @@ class SeaiceModel:
         prop_grid=np.arange(self.setup['nprop_grid'])
         prop_obs=np.arange(self.setup['nprop_obs'])
         out_pol=np.arange(self.setup['npol'])
-        emis_inputs=np.arange(self.setup['nprop_grid']+self.setup['nprop_obs']+2)
+        #emis_inputs=np.arange(self.setup['nprop_grid']+self.setup['nprop_obs']+2)
         iobs=np.arange(self.setup['nobs'])
         epoch=np.arange(len(history.history['loss']))
         n_extra_layers = 0
@@ -179,9 +179,14 @@ class SeaiceModel:
             else:
                 da2_coords={"one":[1]}
             da2[key] = xr.DataArray(data=value,dims=da2_coords.keys(),coords=da2_coords)
-
+            
+        # Get actual dimensions from the trained neural network
+        layer1_weights = self.seaice_emis_layer.layers[0].get_weights()[0]
+        emis_inputs = np.arange(layer1_weights.shape[0])
+        width = np.arange(layer1_weights.shape[1])
+        
         da2_coords_layer1 = {"in":emis_inputs,"width":width}
-        da2['emis_layer1_weights'] = xr.DataArray(data=self.seaice_emis_layer.layers[0].get_weights()[0],dims=da2_coords_layer1.keys(),
+        da2['emis_layer1_weights'] = xr.DataArray(data=layer1_weights,dims=da2_coords_layer1.keys(),
             coords=da2_coords_layer1)
         da2['emis_layer1_biases'] = xr.DataArray(data=(self.seaice_emis_layer.layers[0].get_weights()[1])[:],dims=("width"),
             coords={"width":width})
