@@ -735,12 +735,12 @@ experiments = {
 
 exp1 = load_experiment(
     experiments["exp1"]["folder"],
-    experiments["exp1"]["tag"], datasets=["tbobs", "tbsim"]
+    experiments["exp1"]["tag"], datasets=["ice_emis","seaice","tbobs", "tbsim"]
 )
 
 exp2 = load_experiment(
     experiments["exp2"]["folder"],
-    experiments["exp2"]["tag"], datasets=["tbobs", "tbsim"]
+    experiments["exp2"]["tag"], datasets=["ice_emis","seaice","tbobs", "tbsim"]
 )
 
 
@@ -1016,53 +1016,104 @@ if make_scanpos:
     # FUNCTION: DEPARTURE VS SCANPOS OR ZENITH
     # ========================================================
     
-    def calculate_departure_vs_coordinate(
+    def calculate_mean_quantity_vs_coordinate(
         exp,
+        quantity="departure",
         coordinate_type="scanpos",
         lat_min=None,
         lat_max=None,
         season=None,
-        hemisphere=None
+        hemisphere=None,
+        sic_threshold=None
     ):
-    
+        #quantity can be "departure" or "ice_emis"
+        #coordinate_type can be "scanpos" or "zenith"
         # ----------------------------------------------------
-        # TBobs - TBsim
+        # Select observations and quantity to analyse
         # ----------------------------------------------------
-    
-        departure = (
-            exp["tbobs"]["tb"]
-            - exp["tbsim"]["tb"]
-        )
-    
-    
+
+        tbobs = exp["tbobs"]
+
+        if quantity.lower() == "departure":
+
+            if "tbsim" not in exp:
+                raise ValueError(
+                    "The 'tbsim' dataset is required for departure."
+                )
+
+            tbsim = exp["tbsim"]
+
+            values = tbobs["tb"] - tbsim["tb"]
+
+        elif quantity.lower() == "ice_emis":
+
+            if "ice_emis" not in exp:
+                raise ValueError(
+                    "The 'ice_emis' dataset is required."
+                )
+
+            values = exp["ice_emis"]["ice_emis"]
+
+        else:
+
+            raise ValueError(
+                "quantity must be 'departure' or 'ice_emis'"
+            )
+
+        
+        # ----------------------------------------------------
+        # Optional sea ice concentration filtering
+        # Apply BEFORE calculating departure
+        # ----------------------------------------------------
+
+        if sic_threshold is not None:
+
+            sic = exp["seaice"]["seaice"]
+
+            # NumPy array: dimensions (grid, lagstep)
+            sic_array = sic.values
+
+            # Observation indices
+            igrid = tbobs["igrid"].values
+            istep = tbobs["istep"].values
+
+            # Direct indexing: lagstep starts at -1
+            sic_obs = sic_array[igrid, istep + 1]
+            # Keep observations with SIC > threshold
+            mask = sic_obs > sic_threshold
+
+            # Filter by position rather than looking up iobs labels
+            tbobs = tbobs.isel(iobs=mask)
+            values = values.isel(iobs=mask)
+
         # ----------------------------------------------------
         # Latitude filtering
         # ----------------------------------------------------
     
-        lat = exp["tbobs"]["lat"]
-    
         if lat_min is not None:
-    
-            departure = departure.where(
-                lat >= lat_min,
+
+            values = values.where(
+                tbobs["lat"] >= lat_min,
                 drop=True
             )
-    
+
         if lat_max is not None:
-    
-            departure = departure.where(
-                lat <= lat_max,
+
+            values = values.where(
+                tbobs["lat"] <= lat_max,
                 drop=True
             )
-    
-    
+
+        # Keep metadata aligned with the remaining observations
+        tbobs = tbobs.sel(iobs=values["iobs"])
+
         # ----------------------------------------------------
         # Seasonal filtering
         # ----------------------------------------------------
     
         if season is not None:
     
-            dates = exp["tbobs"]["date_time_fromjd"]
+            dates = tbobs["date_time_fromjd"]
             months = dates.dt.month
     
     
@@ -1108,7 +1159,7 @@ if make_scanpos:
                 )
     
     
-            departure = departure.where(
+            values = values.where(
                 months.isin(selected_months),
                 drop=True
             )
@@ -1119,7 +1170,7 @@ if make_scanpos:
         # ----------------------------------------------------
     
         scanpos_filtered = scanpos_all.sel(
-            iobs=departure.iobs
+            iobs=values["iobs"]
         )
     
     
@@ -1129,15 +1180,18 @@ if make_scanpos:
     
         if coordinate_type.lower() == "scanpos":
     
-            departure = departure.assign_coords(
+            values = values.assign_coords(
                 scanpos=scanpos_filtered
             )
-    
-            mean_departure = departure.groupby(
-                "scanpos"
-            ).mean(dim="iobs")
-    
-            return mean_departure
+
+            grouped = values.groupby("scanpos")
+
+            result = xr.Dataset({
+                "mean_val": grouped.mean(dim="iobs"),
+                "n_valid": grouped.count(dim="iobs")
+            })
+
+            return result
     
     
         # ====================================================
@@ -1161,25 +1215,23 @@ if make_scanpos:
                 zenith_values,
                 dims=["iobs"],
                 coords={
-                    "iobs": departure["iobs"]
+                    "iobs": values["iobs"]
                 },
                 name="zenith"
             )
     
     
-            departure = departure.assign_coords(
+            values = values.assign_coords(
                 zenith=zenith_coordinate
             )
-    
-    
-            # Mean departure combining both symmetric sides
-    
-            mean_departure = departure.groupby(
-                "zenith"
-            ).mean(dim="iobs")
-    
-    
-            return mean_departure
+
+            grouped = values.groupby("zenith")
+
+            result = xr.Dataset({
+                "mean_val": grouped.mean(dim="iobs"),
+                "n_valid": grouped.count(dim="iobs")
+            })
+            return result
     
     
         # ====================================================
@@ -1229,10 +1281,13 @@ if make_scanpos:
     # Mean(TBobs - TBsim) vs SCANPOS/ZENITH
     # All channels in one plot
     # ========================================================
-    
-    mean_departure_exp1 = calculate_departure_vs_coordinate(
+    experiment_number = 1
+    sic_threshold = None
+
+    mean_departure_exp1 = calculate_mean_quantity_vs_coordinate(
         exp=exp1,
-        coordinate_type=coordinate_type
+        quantity="departure",
+        coordinate_type=coordinate_type, sic_threshold=sic_threshold
     )
     
     
@@ -1388,7 +1443,10 @@ if make_scanpos:
         fontsize=13,
         frameon=False
     )
-    
+    ax.set_title(
+    f"EXP {experiment_number} — SIC > {sic_threshold}",
+    fontsize=20,
+    pad=15)
     
     # --------------------------------------------------------
     # Layout
@@ -1404,7 +1462,7 @@ if make_scanpos:
     fig.savefig(
         os.path.join(
             folder_plot,
-            f"Fig1_TBobs_minus_TBsim_vs_{coordinate_type}_exp1_conference.png"
+            f"Fig1_TBobs_minus_TBsim_vs_{coordinate_type}_exp1_SIC_above{sic_threshold}.png"
         ),
         dpi=300,
         bbox_inches="tight"
@@ -1436,16 +1494,18 @@ if make_scanpos:
     # Calculate mean departures
     # ------------------------------------------------------------
     
-    coordinate_type = "zenith"
-    
-    mean_exp1 = calculate_departure_vs_coordinate(
-        exp=exp1,
-        coordinate_type=coordinate_type
+    coordinate_type = "zenith" #"scanpos" #"zenith"
+    sic_threshold = 0.5
+    quantity="ice_emis" #"departure"
+
+    mean_exp1 = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity=quantity,
+        coordinate_type=coordinate_type, sic_threshold=sic_threshold
     )
     
-    mean_exp2 = calculate_departure_vs_coordinate(
-        exp=exp2,
-        coordinate_type=coordinate_type
+    mean_exp2 = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity=quantity,
+        coordinate_type=coordinate_type, sic_threshold=sic_threshold
     )
     
     
@@ -1519,14 +1579,49 @@ if make_scanpos:
     # ------------------------------------------------------------
     
     for ich, ax in enumerate(axes):
-    
+
+        # Secondary y-axis for observation counts
+        ax_count = ax.twinx()
+
+        # --------------------------------------------------------
+        # Background histogram
+        # --------------------------------------------------------
+
+        if len(mean_exp1[coordinate_name]) > 1:
+            dx = np.median(np.diff(np.sort(mean_exp1[coordinate_name])))
+        else:
+            dx = 1
+
+        bar_width = dx * 0.4
+
+        ax_count.bar(
+            mean_exp1[coordinate_name] - bar_width / 2,
+            mean_exp1["n_valid"].isel(channel=ich),
+            width=bar_width,
+            color="tab:blue",
+            alpha=0.18,
+            label="Exp1: number of observations",
+            zorder=0
+        )
+
+        ax_count.bar(
+            mean_exp2[coordinate_name] + bar_width / 2,
+            mean_exp2["n_valid"].isel(channel=ich),
+            width=bar_width,
+            color="tab:orange",
+            alpha=0.18,
+            label="Exp2: number of observations",
+            zorder=0
+        )
+
         # --------------------------------------------------------
         # Exp1
         # --------------------------------------------------------
     
         ax.plot(
             mean_exp1[coordinate_name],
-            mean_exp1.isel(channel=ich),
+            mean_exp1['mean_val'].isel(channel=ich),
+            color="tab:blue",
             marker="o",
             markersize=15,
             linestyle="-",
@@ -1541,23 +1636,13 @@ if make_scanpos:
     
         ax.plot(
             mean_exp2[coordinate_name],
-            mean_exp2.isel(channel=ich),
+            mean_exp2['mean_val'].isel(channel=ich),
+            color="tab:orange",
             marker="s",
             markersize=15,
             linestyle="--",
             linewidth=3,
             label="Exp2: with zenith"
-        )
-    
-    
-        # --------------------------------------------------------
-        # Zero line
-        # --------------------------------------------------------
-    
-        ax.axhline(
-            0,
-            color="black",
-            linewidth=1
         )
     
     
@@ -1585,7 +1670,23 @@ if make_scanpos:
             which="major",
             labelsize=20
         )
-    
+        if quantity.lower() == "departure":
+            ylabel = "Mean (TBobs − TBsim) [K]"
+            # --------------------------------------------------------
+            # Zero line
+            # --------------------------------------------------------
+        
+            ax.axhline(
+                0,
+                color="black",
+                linewidth=1
+            )
+        elif quantity.lower() == "ice_emis":
+            ylabel = "Sea ice emissivity"  
+            ax.set_ylim(
+                0.75,
+                0.98
+            )              
     
         # --------------------------------------------------------
         # Zenith-specific axis formatting
@@ -1623,8 +1724,10 @@ if make_scanpos:
         xlabel,
         fontsize=30
     )
+
+
     fig.supylabel(
-        "Mean (TBobs − TBsim) [K]",
+        ylabel,
         fontsize=30
     )        
     
@@ -1633,8 +1736,8 @@ if make_scanpos:
     # ------------------------------------------------------------
     
     fig.suptitle(
-        f"Exp1 vs Exp2 against {xlabel} — All latitudes ",
-        fontsize=35,
+        f"Exp1 vs Exp2 against {xlabel} — All latitudes, SIC > {sic_threshold} ",
+        fontsize=30,
         y=0.995
     )
     
@@ -1655,7 +1758,7 @@ if make_scanpos:
     fig.savefig(
         os.path.join(
             folder_plot,
-            f"Fig2_comparison_exp1_exp2_by_channel_{coordinate_type}.png"
+            f"Fig2_comparison_{quantity}_exp1_exp2_by_channel_{coordinate_type}_SIC_above_{sic_threshold}.png"
         ),
         dpi=300,
         bbox_inches="tight"
@@ -1665,6 +1768,123 @@ if make_scanpos:
     plt.show()
     
     plt.close(fig)
+
+
+
+    ####EXTRA FIGURE####
+
+    channel_names = ["23V", "31V", "50V", "53V", "89V"]
+    zenith_min = min(
+        mean_exp1["zenith"].min().item(),
+        mean_exp2["zenith"].min().item()
+    )
+
+    print(f"Smallest zenith angle: {zenith_min:.2f}°")
+
+    # ------------------------------------------------------------
+    # Select mean emissivity at the smallest zenith angle
+    # ------------------------------------------------------------
+
+    emis_exp1 = mean_exp1["mean_val"].sel(zenith=zenith_min)
+    emis_exp2 = mean_exp2["mean_val"].sel(zenith=zenith_min)
+
+    # ------------------------------------------------------------
+    # X-axis: channel names
+    # ------------------------------------------------------------
+
+    channels = channel_names
+
+    x = np.arange(len(channels))
+
+    # ------------------------------------------------------------
+    # Plot
+    # ------------------------------------------------------------
+
+    fig, ax = plt.subplots(figsize=(12, 7))
+
+    ax.plot(
+        x,
+        emis_exp1.values,
+        color="tab:blue",
+        marker="o",
+        markersize=12,
+        linewidth=3,
+        label="Exp1: without zenith"
+    )
+
+    ax.plot(
+        x,
+        emis_exp2.values,
+        color="tab:orange",
+        marker="s",
+        markersize=12,
+        linewidth=3,
+        linestyle="--",
+        label="Exp2: with zenith"
+    )
+
+    # ------------------------------------------------------------
+    # Axis formatting
+    # ------------------------------------------------------------
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(channels)
+
+    ax.set_xlabel("Channel", fontsize=24)
+    ax.set_ylabel("Mean sea ice emissivity", fontsize=24)
+
+    ax.tick_params(axis="both", which="major", labelsize=18)
+
+    ax.set_ylim(0.75, 0.98)
+
+    ax.legend(fontsize=18, frameon=False)
+
+    ax.set_title(
+        f"Mean sea ice emissivity at zenith angle {zenith_min:.2f}° "
+        f"(SIC > {sic_threshold})",
+        fontsize=22
+    )
+
+    fig.tight_layout()   
+
+    # ------------------------------------------------------------
+    # Save figure
+    # ------------------------------------------------------------
+
+    fig.savefig(
+        os.path.join(
+            folder_plot,
+            f"Fig3_mean_ice_emis_vs_channel_nadir_SIC_above_{sic_threshold}.png"
+        ),
+        dpi=300,
+        bbox_inches="tight"
+    )
+
+    plt.show()
+    plt.close(fig)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1689,17 +1909,19 @@ if make_scanpos:
     # ------------------------------------------------------------
     # Calculate mean departures
     # ------------------------------------------------------------
-    
-    mean_exp1_north = calculate_departure_vs_coordinate(
-        exp=exp1,
+    coordinate_type = "scanpos" #"scanpos" #"zenith"
+    sic_threshold = 0.5
+
+    mean_exp1_north = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity="departure",
         coordinate_type=coordinate_type,
-        lat_min=44
+        lat_min=44,sic_threshold=sic_threshold
     )
     
-    mean_exp2_north = calculate_departure_vs_coordinate(
-        exp=exp2,
+    mean_exp2_north = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity="departure",
         coordinate_type=coordinate_type,
-        lat_min=44
+        lat_min=44,sic_threshold=sic_threshold
     )
     
     
@@ -1892,7 +2114,7 @@ if make_scanpos:
     # ------------------------------------------------------------
     
     fig.suptitle(
-        f"Exp1 vs Exp2 against {xlabel} — Latitude > 44°N",
+        f"Exp1 vs Exp2 against {xlabel} — Latitude > 44°N, SIC >{sic_threshold}",
         fontsize=35,
         y=0.995
     )
@@ -1914,7 +2136,7 @@ if make_scanpos:
     fig.savefig(
         os.path.join(
             folder_plot,
-            f"Fig3_comparison_exp1_exp2_by_channel_{coordinate_type}_NH44.png"
+            f"Fig3_comparison_exp1_exp2_by_channel_{coordinate_type}_NH44_SIC_above_{sic_threshold}.png"
         ),
         dpi=300,
         bbox_inches="tight"
@@ -1946,17 +2168,19 @@ if make_scanpos:
     # ------------------------------------------------------------
     # Calculate mean departures
     # ------------------------------------------------------------
-    
-    mean_exp1_south = calculate_departure_vs_coordinate(
-        exp=exp1,
+    coordinate_type = "scanpos" #"scanpos" #"zenith"
+    sic_threshold = 0.5
+
+    mean_exp1_south = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity="departure",
         coordinate_type=coordinate_type,
-        lat_max=-44
+        lat_max=-44, sic_threshold=sic_threshold
     )
     
-    mean_exp2_south = calculate_departure_vs_coordinate(
-        exp=exp2,
+    mean_exp2_south = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity="departure",
         coordinate_type=coordinate_type,
-        lat_max=-44
+        lat_max=-44, sic_threshold=sic_threshold
     )
     
     
@@ -2149,8 +2373,8 @@ if make_scanpos:
     # ------------------------------------------------------------
     
     fig.suptitle(
-        f"Exp1 vs Exp2 against {xlabel} — Latitude < 44°S",
-        fontsize=35,
+        f"Exp1 vs Exp2 against {xlabel} — Latitude < 44°S, SIC >{sic_threshold}",
+        fontsize=30,
         y=0.995
     )
     
@@ -2171,7 +2395,7 @@ if make_scanpos:
     fig.savefig(
         os.path.join(
             folder_plot,
-            f"Fig4_comparison_exp1_exp2_by_channel_{coordinate_type}_SH44.png"
+            f"Fig4_comparison_exp1_exp2_by_channel_{coordinate_type}_SH44_SIC_above_{sic_threshold}.png"
         ),
         dpi=300,
         bbox_inches="tight"
@@ -2208,37 +2432,39 @@ if make_scanpos:
     # ------------------------------------------------------------
     # Calculate mean departures
     # ------------------------------------------------------------
-    
-    mean_exp1_summer_north = calculate_departure_vs_coordinate(
-        exp=exp1,
+    coordinate_type = "scanpos" #"scanpos" #"zenith"
+    sic_threshold = 0.5
+
+    mean_exp1_summer_north = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity="departure",
         coordinate_type=coordinate_type,
         lat_min=44,
         season="summer",
-        hemisphere="north"
+        hemisphere="north",sic_threshold=sic_threshold
     )
     
-    mean_exp1_winter_north = calculate_departure_vs_coordinate(
-        exp=exp1,
+    mean_exp1_winter_north = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity="departure",
         coordinate_type=coordinate_type,
         lat_min=44,
         season="winter",
-        hemisphere="north"
+        hemisphere="north",sic_threshold=sic_threshold
     )
     
-    mean_exp2_summer_north = calculate_departure_vs_coordinate(
-        exp=exp2,
+    mean_exp2_summer_north = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity="departure",
         coordinate_type=coordinate_type,
         lat_min=44,
         season="summer",
-        hemisphere="north"
+        hemisphere="north",sic_threshold=sic_threshold
     )
     
-    mean_exp2_winter_north = calculate_departure_vs_coordinate(
-        exp=exp2,
+    mean_exp2_winter_north = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity="departure",
         coordinate_type=coordinate_type,
         lat_min=44,
         season="winter",
-        hemisphere="north"
+        hemisphere="north",sic_threshold=sic_threshold
     )
     
     
@@ -2336,6 +2562,7 @@ if make_scanpos:
         ax.plot(
             mean_exp1_summer_north[coordinate_name],
             mean_exp1_summer_north.isel(channel=ich),
+            color="darkorange",
             marker="o",
             markersize=15,
             linestyle="-",
@@ -2351,6 +2578,7 @@ if make_scanpos:
         ax.plot(
             mean_exp1_winter_north[coordinate_name],
             mean_exp1_winter_north.isel(channel=ich),
+            color="royalblue",
             marker="o",
             markersize=15,
             linestyle="--",
@@ -2366,6 +2594,7 @@ if make_scanpos:
         ax.plot(
             mean_exp2_summer_north[coordinate_name],
             mean_exp2_summer_north.isel(channel=ich),
+            color="crimson",
             marker="s",
             markersize=15,
             linestyle="-",
@@ -2381,6 +2610,7 @@ if make_scanpos:
         ax.plot(
             mean_exp2_winter_north[coordinate_name],
             mean_exp2_winter_north.isel(channel=ich),
+            color="teal",
             marker="s",
             markersize=15,
             linestyle="--",
@@ -2477,8 +2707,8 @@ if make_scanpos:
     # ------------------------------------------------------------
     
     fig.suptitle(
-        f"Exp1 vs Exp2 — Summer/Winter — Latitude > 44°N — {xlabel}",
-        fontsize=35,
+        f"Exp1 vs Exp2 — Summer/Winter — Latitude > 44°N — {xlabel}, SIC >{sic_threshold}",
+        fontsize=30,
         y=0.995
     )
     
@@ -2499,7 +2729,7 @@ if make_scanpos:
     fig.savefig(
         os.path.join(
             folder_plot,
-            f"Fig5_comparison_exp1_exp2_seasonal_by_channel_{coordinate_type}_NH44.png"
+            f"Fig5_comparison_exp1_exp2_seasonal_by_channel_{coordinate_type}_NH44_SIC_above_{sic_threshold}.png"
         ),
         dpi=300,
         bbox_inches="tight"
@@ -2535,37 +2765,39 @@ if make_scanpos:
     # ------------------------------------------------------------
     # Calculate mean departures
     # ------------------------------------------------------------
-    
-    mean_exp1_summer_south = calculate_departure_vs_coordinate(
-        exp=exp1,
+    coordinate_type = "zenith" #"scanpos" #"zenith"
+    sic_threshold = 0.5
+
+    mean_exp1_summer_south = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity="departure",
         coordinate_type=coordinate_type,
         lat_max=-44,
         season="summer",
-        hemisphere="south"
+        hemisphere="south",sic_threshold=sic_threshold
     )
     
-    mean_exp1_winter_south = calculate_departure_vs_coordinate(
-        exp=exp1,
+    mean_exp1_winter_south = calculate_mean_quantity_vs_coordinate(
+        exp=exp1,quantity="departure",
         coordinate_type=coordinate_type,
         lat_max=-44,
         season="winter",
-        hemisphere="south"
+        hemisphere="south",sic_threshold=sic_threshold
     )
     
-    mean_exp2_summer_south = calculate_departure_vs_coordinate(
-        exp=exp2,
+    mean_exp2_summer_south = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity="departure",
         coordinate_type=coordinate_type,
         lat_max=-44,
         season="summer",
-        hemisphere="south"
+        hemisphere="south",sic_threshold=sic_threshold
     )
     
-    mean_exp2_winter_south = calculate_departure_vs_coordinate(
-        exp=exp2,
+    mean_exp2_winter_south = calculate_mean_quantity_vs_coordinate(
+        exp=exp2,quantity="departure",
         coordinate_type=coordinate_type,
         lat_max=-44,
         season="winter",
-        hemisphere="south"
+        hemisphere="south",sic_threshold=sic_threshold
     )
     
     
@@ -2663,6 +2895,7 @@ if make_scanpos:
         ax.plot(
             mean_exp1_summer_south[coordinate_name],
             mean_exp1_summer_south.isel(channel=ich),
+            color="darkorange",
             marker="o",
             markersize=15,
             linestyle="-",
@@ -2678,6 +2911,7 @@ if make_scanpos:
         ax.plot(
             mean_exp1_winter_south[coordinate_name],
             mean_exp1_winter_south.isel(channel=ich),
+            color="royalblue",
             marker="o",
             markersize=15,
             linestyle="--",
@@ -2693,6 +2927,7 @@ if make_scanpos:
         ax.plot(
             mean_exp2_summer_south[coordinate_name],
             mean_exp2_summer_south.isel(channel=ich),
+            color="crimson",
             marker="s",
             markersize=15,
             linestyle="-",
@@ -2708,6 +2943,7 @@ if make_scanpos:
         ax.plot(
             mean_exp2_winter_south[coordinate_name],
             mean_exp2_winter_south.isel(channel=ich),
+            color="teal",
             marker="s",
             markersize=15,
             linestyle="--",
@@ -2804,8 +3040,8 @@ if make_scanpos:
     # ------------------------------------------------------------
     
     fig.suptitle(
-        f"Exp1 vs Exp2 — Summer/Winter — Latitude < 44°S — {xlabel}",
-        fontsize=35,
+        f"Exp1 vs Exp2 — Summer/Winter — Latitude < 44°S — {xlabel}, SIC >{sic_threshold}",
+        fontsize=30,
         y=0.995
     )
     
@@ -2826,7 +3062,7 @@ if make_scanpos:
     fig.savefig(
         os.path.join(
             folder_plot,
-            f"Fig6_comparison_exp1_exp2_seasonal_by_channel_{coordinate_type}_SH44.png"
+            f"Fig6_comparison_exp1_exp2_seasonal_by_channel_{coordinate_type}_SH44_SIC_above_{sic_threshold}.png"
         ),
         dpi=300,
         bbox_inches="tight"
@@ -2836,3 +3072,5 @@ if make_scanpos:
     plt.show()
     
     plt.close(fig)
+
+
